@@ -402,7 +402,6 @@ function renderSkimContacts(time) {
 }
 
 function frame(milliseconds) {
-  lakeAudio.tick();
   const time = milliseconds / 1000;
   painter.clearRect(0, 0, width, viewHeight);
 
@@ -508,11 +507,4 @@ document.addEventListener('keydown', event => {
   if (['1', '2', '3'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
     choose(Number(event.key) - 1);
   }
-});
-document.querySelector('#reset').addEventListener('click', () => {
-  lakeAudio.clearSplashes();
-  cancelGesture();
-  impacts = [];
-  flights = [];
-  droplets = [];
 });
