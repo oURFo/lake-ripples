@@ -9,6 +9,7 @@ const objects = [
   { name: '小石頭', image: 'small.webp', size: .062, strength: .56, wavelength: .35, speed: 1.18, spray: 8 },
   { name: '小片石', image: 'flat.webp', size: .093, strength: .51, wavelength: .40, speed: 1.20, spray: 9, skims: true },
   { name: '中石頭', image: 'medium.webp', size: .154, strength: 1.26, wavelength: .66, speed: 1.42, spray: 30 },
+  { name: '許願金幣', image: 'coin.png', size: .073, strength: .36, wavelength: .28, speed: 1.12, spray: 6, coin: true },
 ];
 for (const object of objects) {
   object.sprite = new Image();
@@ -195,9 +196,53 @@ function flightPosition(flight, elapsed) {
   };
 }
 
+const wishDayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' });
+const wishKey = 'lake-ripples:last-wish-day';
+let usedWishDay = '';
+try { usedWishDay = localStorage.getItem(wishKey) || ''; } catch {}
+let wishGlow = null;
+
+function wishAvailable() {
+  let savedDay;
+  try { savedDay = localStorage.getItem(wishKey); } catch {}
+  const today = wishDayFormat.format(new Date());
+  return usedWishDay !== today && savedDay !== today;
+}
+
+function launchCoin(object, release, vx, vy, start) {
+  if (!wishAvailable()) { refreshWish(); return; }
+  usedWishDay = wishDayFormat.format(new Date());
+  try { localStorage.setItem(wishKey, usedWishDay); } catch {}
+  const y = clamp(release.y, shoreline * viewHeight + 5, viewHeight * .9);
+  const launch = { x: clamp(release.x, 0, width), y };
+  const zoom = pointerZoom(y, object);
+  const z = focal * viewHeight / zoom;
+  const x = (launch.x - width / 2) / zoom;
+  const elevation = height - (y - horizon * viewHeight) / zoom;
+  const duration = .96;
+  const up = (.5 * gravity * duration ** 2 - elevation) / duration;
+  const targetX = clamp(launch.x + vx * .22, width * .1, width * .9);
+  const targetY = clamp(y + vy * .14 - viewHeight * .03, viewHeight * .43, viewHeight * .88);
+  const targetZoom = (targetY - horizon * viewHeight) / height;
+  const targetZ = focal * viewHeight / targetZoom;
+  flights.push({
+    object, x, z, elevation, up, start, duration,
+    vx: ((targetX - width / 2) / targetZoom - x) / duration,
+    vz: (targetZ - z) / duration,
+    wishGranted: Math.random() < .20,
+  });
+  choose(0);
+  refreshWish();
+  wishStatus.textContent = '許願金幣已擲出';
+}
+
 function throwStone(object, release, velocityX, velocityY) {
   const speed = Math.hypot(velocityX, velocityY);
   const start = performance.now() / 1000;
+  if (object.coin) {
+    launchCoin(object, release, velocityX, velocityY, start);
+    return;
+  }
   if (speed < 55) {
     if (!onWater(release.x, release.y)) return;
     const zoom = (release.y - horizon * viewHeight) / height;
@@ -324,6 +369,12 @@ function advanceFlight(flight, time) {
     const down = gravity * flight.duration - flight.up;
     // Match the crossing velocity to the near-plane constraint used by flightPosition.
     if (flight.vz < 0 && z === nearDepth) flight.vz = 0;
+    if (flight.object.coin) {
+      impact(flight.object, x, z, contact, .66);
+      if (flight.wishGranted) wishGlow = { x, z, start: contact };
+      wishStatus.textContent = flight.wishGranted ? '一道金光從湖面升起' : '許願金幣已沉入湖中';
+      return false;
+    }
     const rebound = skippingRebound(flight, down);
     impact(flight.object, x, z, contact, clamp(down / 3.5, .07, 1.5), rebound);
     if (!rebound) return false;
@@ -401,6 +452,81 @@ function renderSkimContacts(time) {
   }
 }
 
+function drawCoinFlight(flight, elapsed, point) {
+  const radius = clamp(point.zoom * flight.object.size, 10, 32);
+  const flip = .12 + .88 * Math.abs(Math.cos(elapsed * 18));
+  painter.save();
+  for (let i = 7; i >= 1; i--) {
+    const sample = flightPosition(flight, Math.max(0, elapsed - i * .023));
+    const ash = project(sample.x, sample.z, sample.elevation);
+    painter.globalAlpha = .23 * (1 - i / 8);
+    painter.fillStyle = '#ffd276';
+    painter.beginPath();
+    painter.arc(ash.x, ash.y, Math.max(1, radius * .14 * (1 - i / 10)), 0, Math.PI * 2);
+    painter.fill();
+  }
+  painter.globalAlpha = 1;
+  painter.translate(point.x, point.y);
+  painter.rotate(elapsed * 3 - .25);
+  painter.scale(flip, 1);
+  painter.shadowColor = '#ffc96f';
+  painter.shadowBlur = 16;
+  if (flight.object.sprite.naturalWidth) {
+    painter.drawImage(flight.object.sprite, -radius, -radius, radius * 2, radius * 2);
+  }
+  painter.restore();
+}
+
+function drawWishGlow(time) {
+  if (!wishGlow) return;
+  const age = time - wishGlow.start;
+  if (age > 2.7) { wishGlow = null; return; }
+  const base = project(wishGlow.x, wishGlow.z);
+  const progress = clamp((age - .1) / 1.7, 0, 1);
+  const lift = progress ** 1.35 * (base.y + 38);
+  const y = base.y - lift;
+  const fade = clamp((2.35 - age) / .55, 0, 1);
+  painter.save();
+  painter.globalCompositeOperation = 'screen';
+  painter.globalAlpha = fade;
+  const halo = painter.createRadialGradient(base.x, y, 1, base.x, y, 48);
+  halo.addColorStop(0, '#fff9d8');
+  halo.addColorStop(.19, '#ffcc65c7');
+  halo.addColorStop(1, '#ffc65a00');
+  painter.fillStyle = halo;
+  painter.fillRect(base.x - 48, y - 48, 96, 96);
+
+  if (lift > 2) {
+    const trail = painter.createLinearGradient(0, y, 0, base.y);
+    trail.addColorStop(0, '#fff1acdc');
+    trail.addColorStop(.25, '#ffc34e75');
+    trail.addColorStop(1, '#fdad2900');
+    painter.fillStyle = trail;
+    painter.beginPath();
+    painter.moveTo(base.x - 4, y);
+    painter.lineTo(base.x + 4, y);
+    painter.lineTo(base.x + 14, base.y);
+    painter.lineTo(base.x - 14, base.y);
+    painter.fill();
+  }
+  if (age < .85) {
+    painter.strokeStyle = 'rgba(255,213,113,' + (.8 * (1 - age / .85)) + ')';
+    painter.lineWidth = 2;
+    painter.beginPath();
+    painter.ellipse(base.x, base.y, 4 + age * 77, 2 + age * 19, 0, 0, Math.PI * 2);
+    painter.stroke();
+  }
+  for (let i = 0; i < 19; i++) {
+    const t = progress - i * .028;
+    if (t <= 0) continue;
+    const sway = Math.sin(i * 2.48 + age * 3) * (6 + i * 1.5);
+    const sparkleY = base.y - t ** 1.35 * (base.y + 38);
+    painter.fillStyle = i % 3 ? '#ffc758' : '#fff5c7';
+    painter.fillRect(base.x + sway, sparkleY, 1.5 + (i % 3) * .6, 2.7);
+  }
+  painter.restore();
+}
+
 function frame(milliseconds) {
   const time = milliseconds / 1000;
   painter.clearRect(0, 0, width, viewHeight);
@@ -409,10 +535,12 @@ function frame(milliseconds) {
   impacts = impacts.filter(hit => time - hit.time < lifetime);
   renderWater(time);
   renderSkimContacts(time);
+  drawWishGlow(time);
 
   for (const flight of flights) {
     const elapsed = Math.max(0, time - flight.start);
     const { x, z, elevation } = flightPosition(flight, elapsed);
+    if (flight.object.coin) { drawCoinFlight(flight, elapsed, project(x, z, elevation)); continue; }
     const fallSpeed = gravity * elapsed - flight.up;
     const direction = Math.sign(flight.vx) || 1;
     const rotation = flight.object.skims
@@ -476,18 +604,34 @@ const picker = document.querySelector('#picker');
 const panel = document.querySelector('#objects');
 const toggle = document.querySelector('#picker-toggle');
 const buttons = [...panel.querySelectorAll('[data-object]')];
+const coinChoice = buttons[3];
+const coinCount = document.querySelector('#coin-count');
+const wishStatus = document.querySelector('#wish-status');
+
+function refreshWish() {
+  const available = wishAvailable();
+  coinChoice.disabled = !available;
+  coinCount.textContent = available ? '今日 1 枚' : '今日已用';
+  if (!available && selected === 3) choose(0);
+}
+refreshWish();
+window.addEventListener('storage', event => {
+  if (event.key === wishKey || event.key === null) refreshWish();
+});
 
 function showPicker(open) {
+  if (open) refreshWish();
   panel.hidden = !open;
   toggle.setAttribute('aria-expanded', String(open));
   if (open) buttons[selected].focus();
 }
 
 function choose(index) {
+  if (objects[index].coin && !wishAvailable()) return;
   selected = index;
   buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
   toggle.querySelector('img').src = objects[index].image;
-  toggle.setAttribute('aria-label', '選擇石頭，目前為' + objects[index].name);
+  toggle.setAttribute('aria-label', '選擇投擲物，目前為' + objects[index].name);
 }
 
 toggle.addEventListener('click', () => showPicker(panel.hidden));
@@ -504,7 +648,7 @@ document.addEventListener('keydown', event => {
     showPicker(false);
     toggle.focus();
   }
-  if (['1', '2', '3'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+  if (['1', '2', '3', '4'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
     choose(Number(event.key) - 1);
   }
 });
