@@ -200,7 +200,7 @@ const wishDayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei'
 const wishKey = 'lake-ripples:last-wish-day';
 let usedWishDay = '';
 try { usedWishDay = localStorage.getItem(wishKey) || ''; } catch {}
-let wishGlow = null;
+const wishEffects = [];
 
 function wishAvailable() {
   let savedDay;
@@ -371,8 +371,8 @@ function advanceFlight(flight, time) {
     if (flight.vz < 0 && z === nearDepth) flight.vz = 0;
     if (flight.object.coin) {
       impact(flight.object, x, z, contact, .66);
-      if (flight.wishGranted) wishGlow = { x, z, start: contact };
-      wishStatus.textContent = flight.wishGranted ? '一道金光從湖面升起' : '許願金幣已沉入湖中';
+      wishEffects.push(createWishParticles(x, z, contact, flight.wishGranted));
+      wishStatus.textContent = flight.wishGranted ? '金色光點從湖面升起' : '金色光點在湖面散去，許願未成功';
       return false;
     }
     const rebound = skippingRebound(flight, down);
@@ -477,54 +477,60 @@ function drawCoinFlight(flight, elapsed, point) {
   painter.restore();
 }
 
-function drawWishGlow(time) {
-  if (!wishGlow) return;
-  const age = time - wishGlow.start;
-  if (age > 2.7) { wishGlow = null; return; }
-  const base = project(wishGlow.x, wishGlow.z);
-  const progress = clamp((age - .1) / 1.7, 0, 1);
-  const lift = progress ** 1.35 * (base.y + 38);
-  const y = base.y - lift;
-  const fade = clamp((2.35 - age) / .55, 0, 1);
+function createWishParticles(x, z, start, rises) {
+  const count = rises ? 54 : 27;
+  const particles = Array.from({ length: count }, (_, i) => {
+    const angle = i * 2.39996 + Math.random() * .5;
+    return {
+      angle,
+      outward: .22 + Math.random() * .78,
+      lift: .35 + Math.random() * .65,
+      delay: Math.random() * (rises ? .52 : .13),
+      lifetime: rises ? 1.9 + Math.random() * 1.35 : .8 + Math.random() * .48,
+      size: .65 + Math.random() * 1.25,
+      flicker: Math.random() * Math.PI * 2,
+    };
+  });
+  return { x, z, start, rises, particles };
+}
+
+function drawWishParticles(effect, time) {
+  const age = time - effect.start;
+  let active = false;
   painter.save();
   painter.globalCompositeOperation = 'screen';
-  painter.globalAlpha = fade;
-  const halo = painter.createRadialGradient(base.x, y, 1, base.x, y, 48);
-  halo.addColorStop(0, '#fff9d8');
-  halo.addColorStop(.19, '#ffcc65c7');
-  halo.addColorStop(1, '#ffc65a00');
-  painter.fillStyle = halo;
-  painter.fillRect(base.x - 48, y - 48, 96, 96);
+  for (const particle of effect.particles) {
+    const elapsed = age - particle.delay;
+    if (elapsed >= particle.lifetime) continue;
+    active = true;
+    if (elapsed < 0) continue;
 
-  if (lift > 2) {
-    const trail = painter.createLinearGradient(0, y, 0, base.y);
-    trail.addColorStop(0, '#fff1acdc');
-    trail.addColorStop(.25, '#ffc34e75');
-    trail.addColorStop(1, '#fdad2900');
-    painter.fillStyle = trail;
+    const progress = elapsed / particle.lifetime;
+    const spread = effect.rises
+      ? (.10 + .35 * progress) * particle.outward * progress ** .7
+      : .65 * particle.outward * (1 - (1 - progress) ** 2);
+    const angle = particle.angle + (effect.rises ? elapsed * .46 : 0);
+    const elevation = effect.rises
+      ? elapsed * (.65 + particle.lift * 1.22) + .21 * elapsed ** 2
+      : .39 * particle.lift * Math.sin(Math.PI * progress ** .67);
+    const point = project(
+      effect.x + Math.cos(angle) * spread,
+      effect.z + Math.sin(angle) * spread,
+      elevation,
+    );
+    const shimmer = .75 + .25 * Math.sin(particle.flicker + elapsed * 15);
+    const fade = Math.min(1, elapsed / .055) * (1 - smoothRamp((progress - .26) / .74));
+    const radius = clamp(point.zoom / 218, .55, 1.23)
+      * particle.size * (1 - .31 * progress);
+
+    painter.globalAlpha = fade * shimmer;
+    painter.fillStyle = particle.size > 1.45 ? '#ffe69a' : '#ffbf58';
     painter.beginPath();
-    painter.moveTo(base.x - 4, y);
-    painter.lineTo(base.x + 4, y);
-    painter.lineTo(base.x + 14, base.y);
-    painter.lineTo(base.x - 14, base.y);
+    painter.arc(point.x, point.y, radius, 0, Math.PI * 2);
     painter.fill();
   }
-  if (age < .85) {
-    painter.strokeStyle = 'rgba(255,213,113,' + (.8 * (1 - age / .85)) + ')';
-    painter.lineWidth = 2;
-    painter.beginPath();
-    painter.ellipse(base.x, base.y, 4 + age * 77, 2 + age * 19, 0, 0, Math.PI * 2);
-    painter.stroke();
-  }
-  for (let i = 0; i < 19; i++) {
-    const t = progress - i * .028;
-    if (t <= 0) continue;
-    const sway = Math.sin(i * 2.48 + age * 3) * (6 + i * 1.5);
-    const sparkleY = base.y - t ** 1.35 * (base.y + 38);
-    painter.fillStyle = i % 3 ? '#ffc758' : '#fff5c7';
-    painter.fillRect(base.x + sway, sparkleY, 1.5 + (i % 3) * .6, 2.7);
-  }
   painter.restore();
+  return active;
 }
 
 function frame(milliseconds) {
@@ -535,7 +541,9 @@ function frame(milliseconds) {
   impacts = impacts.filter(hit => time - hit.time < lifetime);
   renderWater(time);
   renderSkimContacts(time);
-  drawWishGlow(time);
+  for (let i = wishEffects.length - 1; i >= 0; i--) {
+    if (!drawWishParticles(wishEffects[i], time)) wishEffects.splice(i, 1);
+  }
 
   for (const flight of flights) {
     const elapsed = Math.max(0, time - flight.start);
